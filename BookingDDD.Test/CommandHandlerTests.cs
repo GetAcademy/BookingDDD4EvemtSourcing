@@ -1,6 +1,12 @@
-using BookingDDD.Core.Abstractions;
 using BookingDDD.Core.Application.Commands.BookResource;
 using BookingDDD.Core.Application.Commands.CancelBooking;
+using BookingDDD.Core.Application.Commands.CreateResource;
+using BookingDDD.Core.Application.EventSourcing;
+using BookingDDD.Core.Application.Projections;
+using BookingDDD.Core.Application.Queries;
+using BookingDDD.Core.Application.Queries.GetAvailableSlots;
+using BookingDDD.Core.Application.Queries.GetBookingsForResource;
+using BookingDDD.Core.Application.Queries.GetCalendarForDay;
 using BookingDDD.Core.Domain;
 
 namespace BookingDDD.Test;
@@ -8,77 +14,70 @@ namespace BookingDDD.Test;
 public class CommandHandlerTests
 {
     [Test]
-    public async Task BookResourceHandler_SavesCommitsThenPublishes()
+    public async Task CreateResourceHandler_AppendsResourceCreated()
     {
-        var resource = CreateResource();
-        var repository = new FakeResourceRepository(resource);
-        var unitOfWork = new FakeUnitOfWork();
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new BookResourceHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var handler = new CreateResourceHandler(eventStore, projection);
+        var resourceId = ResourceId.New();
+
+        var result = await handler.HandleAsync(new CreateResourceCommand(
+            resourceId,
+            "Meeting room",
+            8,
+            16));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.IsSuccess, Is.True);
+            Assert.That(eventStore.AppendedEvents.Single(),
+                Is.TypeOf<ResourceCreated>());
+            Assert.That(eventStore.LastExpectedVersion, Is.Zero);
+            Assert.That(projection.Events.Single(),
+                Is.TypeOf<ResourceCreated>());
+        });
+    }
+
+    [Test]
+    public async Task BookResourceHandler_AppendsBookingCreatedWhenBookingSucceeds()
+    {
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var resourceId = SeedResource(eventStore);
+        var handler = new BookResourceHandler(eventStore, projection);
 
         var result = await handler.HandleAsync(new BookResourceCommand(
-            resource.Id,
+            resourceId,
             new DateTime(2026, 6, 15, 10, 0, 0),
             new DateTime(2026, 6, 15, 11, 0, 0)));
 
         Assert.Multiple(() =>
         {
             Assert.That(result.IsSuccess, Is.True);
-            Assert.That(repository.SaveCount, Is.EqualTo(1));
-            Assert.That(unitOfWork.CommitCount, Is.EqualTo(1));
-            Assert.That(dispatcher.PublishCount, Is.EqualTo(1));
-            Assert.That(dispatcher.WasCommittedWhenPublished, Is.True);
-            Assert.That(dispatcher.Events.Single(),
+            Assert.That(eventStore.AppendedEvents.Single(),
                 Is.TypeOf<BookingCreated>());
-            Assert.That(resource.DomainEvents, Is.Empty);
+            Assert.That(eventStore.LastExpectedVersion, Is.EqualTo(1));
+            Assert.That(projection.Events.Single(),
+                Is.TypeOf<BookingCreated>());
         });
     }
 
     [Test]
-    public async Task BookResourceHandler_DoesNotPersistWhenDomainRejectsPeriod()
+    public async Task BookResourceHandler_DoesNotAppendWhenPeriodOverlaps()
     {
-        var resource = CreateResource();
-        var repository = new FakeResourceRepository(resource);
-        var unitOfWork = new FakeUnitOfWork();
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new BookResourceHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var resourceId = SeedResource(
+            eventStore,
+            new BookingCreated(
+                BookingId.New(),
+                ResourceId.New(),
+                new DateTime(2026, 6, 15, 10, 0, 0),
+                new DateTime(2026, 6, 15, 12, 0, 0)));
+        var handler = new BookResourceHandler(eventStore, projection);
 
         var result = await handler.HandleAsync(new BookResourceCommand(
-            resource.Id,
-            new DateTime(2026, 6, 15, 18, 0, 0),
-            new DateTime(2026, 6, 15, 19, 0, 0)));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.IsFailure, Is.True);
-            Assert.That(repository.SaveCount, Is.Zero);
-            Assert.That(unitOfWork.CommitCount, Is.Zero);
-            Assert.That(dispatcher.PublishCount, Is.Zero);
-        });
-    }
-
-    [Test]
-    public async Task BookResourceHandler_UsesDomainModelAndFailsOnOverlap()
-    {
-        var resource = CreateResource();
-        resource.Book(TestPeriods.Create(10, 12));
-        resource.ClearDomainEvents();
-        var repository = new FakeResourceRepository(resource);
-        var unitOfWork = new FakeUnitOfWork();
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new BookResourceHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
-
-        var result = await handler.HandleAsync(new BookResourceCommand(
-            resource.Id,
+            resourceId,
             new DateTime(2026, 6, 15, 11, 0, 0),
             new DateTime(2026, 6, 15, 13, 0, 0)));
 
@@ -87,155 +86,216 @@ public class CommandHandlerTests
             Assert.That(result.IsFailure, Is.True);
             Assert.That(result.ErrorMessage, Is.EqualTo(
                 "Resource is not available for this period."));
-            Assert.That(resource.Bookings, Has.Count.EqualTo(1));
-            Assert.That(repository.SaveCount, Is.Zero);
-            Assert.That(unitOfWork.CommitCount, Is.Zero);
-            Assert.That(dispatcher.PublishCount, Is.Zero);
-        });
-    }
-
-    [Test]
-    public void BookResourceHandler_RollsBackAndDoesNotPublishWhenCommitFails()
-    {
-        var resource = CreateResource();
-        var repository = new FakeResourceRepository(resource);
-        var unitOfWork = new FakeUnitOfWork { ThrowOnCommit = true };
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new BookResourceHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
-
-        Assert.That(
-            async () => await handler.HandleAsync(new BookResourceCommand(
-                resource.Id,
-                new DateTime(2026, 6, 15, 10, 0, 0),
-                new DateTime(2026, 6, 15, 11, 0, 0))),
-            Throws.TypeOf<InvalidOperationException>());
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(unitOfWork.RollbackCount, Is.EqualTo(1));
-            Assert.That(dispatcher.PublishCount, Is.Zero);
-        });
-    }
-
-    [Test]
-    public async Task CancelBookingHandler_PersistsCancellationAndPublishesEvent()
-    {
-        var resource = CreateResource();
-        var booking = resource.Book(TestPeriods.Create(10, 11)).Value!;
-        resource.ClearDomainEvents();
-        var repository = new FakeResourceRepository(resource);
-        var unitOfWork = new FakeUnitOfWork();
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new CancelBookingHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
-
-        var result = await handler.HandleAsync(new CancelBookingCommand(
-            booking.Id,
-            new DateTime(2026, 6, 15, 9, 0, 0)));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.IsSuccess, Is.True);
-            Assert.That(repository.SaveCount, Is.EqualTo(1));
-            Assert.That(unitOfWork.CommitCount, Is.EqualTo(1));
-            Assert.That(dispatcher.Events.Single(),
-                Is.TypeOf<BookingCancelled>());
+            Assert.That(eventStore.AppendCount, Is.Zero);
+            Assert.That(projection.ApplyCount, Is.Zero);
         });
     }
 
     [Test]
     public async Task BookResourceHandler_ReturnsFailureWhenResourceDoesNotExist()
     {
-        var repository = new FakeResourceRepository(null);
-        var unitOfWork = new FakeUnitOfWork();
-        var dispatcher = new FakeDispatcher(unitOfWork);
-        var handler = new BookResourceHandler(
-            repository,
-            unitOfWork,
-            dispatcher);
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var handler = new BookResourceHandler(eventStore, projection);
 
         var result = await handler.HandleAsync(new BookResourceCommand(
             ResourceId.New(),
             new DateTime(2026, 6, 15, 10, 0, 0),
             new DateTime(2026, 6, 15, 11, 0, 0)));
 
-        Assert.That(result.ErrorMessage, Is.EqualTo(
-            "Resource does not exist."));
-        Assert.That(unitOfWork.CommitCount, Is.Zero);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(
+                "Resource does not exist."));
+            Assert.That(eventStore.AppendCount, Is.Zero);
+            Assert.That(projection.ApplyCount, Is.Zero);
+        });
     }
 
-    private static Resource CreateResource() =>
-        Resource.Create(
-            ResourceId.New(),
-            "Meeting room",
-            new OpeningHours(8, 16));
-
-    private sealed class FakeResourceRepository(Resource? resource)
-        : IResourceRepository
+    [Test]
+    public async Task CancelBookingHandler_AppendsBookingCancelled()
     {
-        public int SaveCount { get; private set; }
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var queries = new FakeBookingQueries();
+        var bookingId = BookingId.New();
+        var resourceId = SeedResource(
+            eventStore,
+            new BookingCreated(
+                bookingId,
+                ResourceId.New(),
+                new DateTime(2026, 6, 15, 10, 0, 0),
+                new DateTime(2026, 6, 15, 11, 0, 0)));
+        queries.BookingOwners[bookingId] = resourceId;
+        var handler = new CancelBookingHandler(
+            eventStore,
+            queries,
+            projection);
 
-        public Task<Resource?> GetByIdAsync(ResourceId resourceId) =>
-            Task.FromResult(resource);
+        var result = await handler.HandleAsync(new CancelBookingCommand(
+            bookingId,
+            new DateTime(2026, 6, 15, 9, 0, 0)));
 
-        public Task<Resource?> GetByBookingIdAsync(BookingId bookingId)
+        Assert.Multiple(() =>
         {
-            var containsBooking = resource?.Bookings.Any(booking =>
-                booking.Id == bookingId) == true;
+            Assert.That(result.IsSuccess, Is.True);
+            Assert.That(eventStore.AppendedEvents.Single(),
+                Is.TypeOf<BookingCancelled>());
+            Assert.That(projection.Events.Single(),
+                Is.TypeOf<BookingCancelled>());
+        });
+    }
 
-            return Task.FromResult(containsBooking ? resource : null);
+    [Test]
+    public async Task CancelBookingHandler_DoesNotAppendWhenBookingIsMissing()
+    {
+        var eventStore = new FakeEventStore();
+        var projection = new FakeProjection();
+        var queries = new FakeBookingQueries();
+        var handler = new CancelBookingHandler(
+            eventStore,
+            queries,
+            projection);
+
+        var result = await handler.HandleAsync(new CancelBookingCommand(
+            BookingId.New(),
+            new DateTime(2026, 6, 15, 9, 0, 0)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(
+                "Booking does not exist."));
+            Assert.That(eventStore.AppendCount, Is.Zero);
+            Assert.That(projection.ApplyCount, Is.Zero);
+        });
+    }
+
+    private static ResourceId SeedResource(
+        FakeEventStore eventStore,
+        params IDomainEvent[] events)
+    {
+        var resourceId = ResourceId.New();
+        eventStore.Seed(
+            resourceId.Value,
+            new IDomainEvent[]
+            {
+                new ResourceCreated(
+                    resourceId,
+                    "Meeting room",
+                    8,
+                    16)
+            }.Concat(events.Select(UpdateResourceId)));
+
+        return resourceId;
+
+        IDomainEvent UpdateResourceId(IDomainEvent domainEvent) =>
+            domainEvent switch
+            {
+                BookingCreated bookingCreated => bookingCreated with
+                {
+                    ResourceId = resourceId
+                },
+                BookingCancelled bookingCancelled => bookingCancelled with
+                {
+                    ResourceId = resourceId
+                },
+                _ => domainEvent
+            };
+    }
+
+    private sealed class FakeEventStore : IEventStore
+    {
+        private readonly Dictionary<Guid, List<IDomainEvent>> _streams = [];
+
+        public int AppendCount { get; private set; }
+        public int LastExpectedVersion { get; private set; }
+        public IReadOnlyCollection<IDomainEvent> AppendedEvents
+        {
+            get;
+            private set;
+        } = Array.Empty<IDomainEvent>();
+
+        public void Seed(Guid aggregateId, IEnumerable<IDomainEvent> events)
+        {
+            _streams[aggregateId] = events.ToList();
         }
 
-        public Task SaveAsync(Resource aggregate)
+        public Task<EventStream> LoadAsync(Guid aggregateId)
         {
-            SaveCount++;
+            var events = _streams.TryGetValue(aggregateId, out var stream)
+                ? stream.ToArray()
+                : [];
+
+            return Task.FromResult(new EventStream(
+                aggregateId,
+                events.Length,
+                events));
+        }
+
+        public Task AppendAsync(
+            Guid aggregateId,
+            string aggregateType,
+            int expectedVersion,
+            IReadOnlyCollection<IDomainEvent> events)
+        {
+            if (!_streams.TryGetValue(aggregateId, out var stream))
+            {
+                stream = [];
+                _streams[aggregateId] = stream;
+            }
+
+            if (stream.Count != expectedVersion)
+            {
+                throw new InvalidOperationException(
+                    "The event stream has changed since it was loaded.");
+            }
+
+            AppendCount++;
+            LastExpectedVersion = expectedVersion;
+            AppendedEvents = events.ToArray();
+            stream.AddRange(events);
             return Task.CompletedTask;
         }
     }
 
-    private sealed class FakeUnitOfWork : IUnitOfWork
+    private sealed class FakeProjection : IProjection
     {
-        public int CommitCount { get; private set; }
-        public int RollbackCount { get; private set; }
-        public bool ThrowOnCommit { get; init; }
-        public bool IsCommitted => CommitCount > 0 && !ThrowOnCommit;
-
-        public Task CommitAsync()
-        {
-            CommitCount++;
-            return ThrowOnCommit
-                ? Task.FromException(new InvalidOperationException(
-                    "Database commit failed."))
-                : Task.CompletedTask;
-        }
-
-        public Task RollbackAsync()
-        {
-            RollbackCount++;
-            return Task.CompletedTask;
-        }
-    }
-
-    private sealed class FakeDispatcher(FakeUnitOfWork unitOfWork)
-        : IDomainEventDispatcher
-    {
-        public int PublishCount { get; private set; }
-        public bool WasCommittedWhenPublished { get; private set; }
+        public int ApplyCount { get; private set; }
         public IReadOnlyCollection<IDomainEvent> Events { get; private set; } =
             Array.Empty<IDomainEvent>();
 
-        public Task PublishAsync(
-            IReadOnlyCollection<IDomainEvent> domainEvents)
+        public Task ApplyAsync(IReadOnlyCollection<IDomainEvent> events)
         {
-            PublishCount++;
-            WasCommittedWhenPublished = unitOfWork.IsCommitted;
-            Events = domainEvents;
+            ApplyCount++;
+            Events = events;
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class FakeBookingQueries : IBookingQueries
+    {
+        public Dictionary<BookingId, ResourceId> BookingOwners { get; } = [];
+
+        public Task<IReadOnlyCollection<BookingForResourceDto>>
+            GetBookingsForResourceAsync(ResourceId resourceId) =>
+            Task.FromResult<IReadOnlyCollection<BookingForResourceDto>>(
+                Array.Empty<BookingForResourceDto>());
+
+        public Task<IReadOnlyCollection<CalendarItemDto>>
+            GetCalendarForDayAsync(DateOnly date) =>
+            Task.FromResult<IReadOnlyCollection<CalendarItemDto>>(
+                Array.Empty<CalendarItemDto>());
+
+        public Task<IReadOnlyCollection<AvailableSlotDto>>
+            GetAvailableSlotsAsync(ResourceId resourceId, DateOnly date) =>
+            Task.FromResult<IReadOnlyCollection<AvailableSlotDto>>(
+                Array.Empty<AvailableSlotDto>());
+
+        public Task<ResourceId?> FindResourceIdForBookingAsync(
+            BookingId bookingId) =>
+            Task.FromResult(
+                BookingOwners.TryGetValue(bookingId, out var resourceId)
+                    ? resourceId
+                    : (ResourceId?)null);
     }
 }

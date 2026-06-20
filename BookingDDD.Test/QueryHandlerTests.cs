@@ -61,5 +61,9 @@ public class QueryHandlerTests
             GetAvailableSlotsAsync(ResourceId resourceId, DateOnly date) =>
             Task.FromResult<IReadOnlyCollection<AvailableSlotDto>>(
                 Array.Empty<AvailableSlotDto>());
+
+        public Task<ResourceId?> FindResourceIdForBookingAsync(
+            BookingId bookingId) =>
+            Task.FromResult<ResourceId?>(null);
     }
 }

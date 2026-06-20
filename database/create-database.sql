@@ -10,6 +10,27 @@ GO
 USE BookingDDD;
 GO
 
+IF OBJECT_ID(N'dbo.EventStore', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.EventStore
+    (
+        Id uniqueidentifier NOT NULL,
+        AggregateId uniqueidentifier NOT NULL,
+        AggregateType nvarchar(100) NOT NULL,
+        Version int NOT NULL,
+        EventType nvarchar(200) NOT NULL,
+        Payload nvarchar(max) NOT NULL,
+        OccurredAtUtc datetime2(3) NOT NULL,
+        CONSTRAINT PK_EventStore PRIMARY KEY (Id),
+        CONSTRAINT UQ_EventStore_AggregateId_Version
+            UNIQUE (AggregateId, Version)
+    );
+
+    CREATE INDEX IX_EventStore_AggregateId_Version
+        ON dbo.EventStore(AggregateId, Version);
+END;
+GO
+
 IF OBJECT_ID(N'dbo.Resources', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.Resources
@@ -47,31 +68,27 @@ BEGIN
 END;
 GO
 
-IF OBJECT_ID(N'dbo.AuditLogEntries', N'U') IS NULL
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM dbo.EventStore
+    WHERE AggregateId = '00000000-0000-0000-0000-000000000000'
+      AND Version = 1
+)
 BEGIN
-    CREATE TABLE dbo.AuditLogEntries
-    (
-        Id uniqueidentifier NOT NULL,
-        EventName nvarchar(100) NOT NULL,
-        BookingId uniqueidentifier NOT NULL,
-        ResourceId uniqueidentifier NOT NULL,
-        OccurredAtUtc datetime2(3) NOT NULL,
-        CONSTRAINT PK_AuditLogEntries PRIMARY KEY (Id)
-    );
-END;
-GO
-
-IF OBJECT_ID(N'dbo.CalendarEntries', N'U') IS NULL
-BEGIN
-    CREATE TABLE dbo.CalendarEntries
-    (
-        BookingId uniqueidentifier NOT NULL,
-        ResourceId uniqueidentifier NOT NULL,
-        StartTime datetime2(0) NOT NULL,
-        EndTime datetime2(0) NOT NULL,
-        CONSTRAINT PK_CalendarEntries PRIMARY KEY (BookingId),
-        CONSTRAINT CK_CalendarEntries_Period CHECK (StartTime < EndTime)
-    );
+    INSERT INTO dbo.EventStore
+        (Id, AggregateId, AggregateType, Version, EventType, Payload,
+         OccurredAtUtc)
+    VALUES
+        (
+            NEWID(),
+            '00000000-0000-0000-0000-000000000000',
+            N'Resource',
+            1,
+            N'ResourceCreated',
+            N'{"resourceId":{"value":"00000000-0000-0000-0000-000000000000"},"name":"Meeting room A","opensAtHour":8,"closesAtHour":16}',
+            SYSUTCDATETIME()
+        );
 END;
 GO
 

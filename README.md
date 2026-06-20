@@ -1,20 +1,18 @@
 # BookingDDD
 
-This example shows DDD building blocks and a small CQRS split without Event
-Sourcing:
+This repository is a teaching example of CQRS with Event Sourcing in a small
+C# / ASP.NET Minimal API application for booking resources.
 
-- rich domain model
-- `Resource` as aggregate root
-- repository per aggregate root
-- Dapper mapping
-- Unit of Work and SQL transaction
-- domain events published after commit
-- multiple event handlers
-- command handlers that change state through the domain model
-- query handlers that read DTOs/read models directly from SQL
-- a small HTTP API and Axios example
+It demonstrates:
 
-See `docs/cqrs-without-event-sourcing.md` for the teaching notes.
+- `Resource` as an event-sourced aggregate root
+- commands that load events, replay the aggregate, and append new events
+- an `EventStore` table as the source of truth for the write model
+- projections that update read model tables after events are appended
+- query handlers that read DTOs/read models, not aggregates
+- a small HTTP API and browser-console example
+
+See `docs/cqrs-with-event-sourcing.md` for the teaching notes.
 
 ## Run
 
@@ -29,17 +27,28 @@ See `docs/cqrs-without-event-sourcing.md` for the teaching notes.
 4. Open `http://localhost:5080`, then use the examples in the browser
    console.
 
-The SQL script seeds resource
-`00000000-0000-0000-0000-000000000000`, open from 08:00 to 16:00.
+The SQL script seeds a `ResourceCreated` event for resource
+`00000000-0000-0000-0000-000000000000`, open from 08:00 to 16:00, and also
+creates the matching read model row.
 
-Audit and calendar handlers write to SQL after the aggregate transaction
-has committed. Notification handlers write simulated confirmations to the
-API console.
+## Command Flow
 
-## API shape
+```text
+BookResource command
+Load events
+Replay Resource
+resource.Book(period)
+Append BookingCreated
+Update read model projection
+Query reads CalendarItemDto
+```
+
+## API Shape
 
 Commands:
 
+- `POST /api/resources`
+- `POST /api/resources/{resourceId}/opening-hours`
 - `POST /api/resources/{resourceId}/bookings`
 - `POST /api/bookings/{bookingId}/cancel`
 
@@ -49,16 +58,12 @@ Queries:
 - `GET /api/calendar?date=2026-06-15`
 - `GET /api/resources/{resourceId}/available-slots?date=2026-06-15`
 
-## Two domain event dispatchers
+## Storage
 
-`DomainEventDispatcher` uses reflection to find every registered handler for
-an event type.
+`EventStore` is the write model source of truth.
 
-`ManualDomainEventDispatcher` contains a hardcoded `switch` and explicitly
-calls every known handler. To use it, replace `DomainEventDispatcher` with
-`ManualDomainEventDispatcher` in the `IDomainEventDispatcher` registration in
-`BookingDDD.Api/Program.cs`.
+`Resources` and `Bookings` are read model tables in this version. They are
+updated by projections and used by query handlers.
 
-The manual version must be changed whenever a new domain event or handler is
-added. The reflection-based version discovers newly registered handlers
-without changing dispatcher code.
+There is no message bus, outbox, snapshotting, or microservice split in this
+example. The point is to make the core Event Sourcing flow visible.

@@ -1,5 +1,9 @@
 # CQRS without Event Sourcing
 
+This file describes the previous teaching variant. The current repository now
+demonstrates CQRS with Event Sourcing; see
+`docs/cqrs-with-event-sourcing.md`.
+
 This project is a teaching example of CQRS in a small monolith. It keeps the
 existing DDD model and SQL tables, but makes the command side and query side
 visible in the code.

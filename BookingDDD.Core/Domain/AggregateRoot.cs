@@ -2,17 +2,23 @@ namespace BookingDDD.Core.Domain;
 
 public abstract class AggregateRoot
 {
-    private readonly List<IDomainEvent> _domainEvents = [];
+    private readonly List<IDomainEvent> _uncommittedEvents = [];
 
-    public IReadOnlyCollection<IDomainEvent> DomainEvents => _domainEvents.AsReadOnly();
+    public IReadOnlyCollection<IDomainEvent> UncommittedEvents =>
+        _uncommittedEvents.AsReadOnly();
 
-    protected void AddDomainEvent(IDomainEvent domainEvent)
+    public IReadOnlyCollection<IDomainEvent> DomainEvents =>
+        UncommittedEvents;
+
+    protected void AddUncommittedEvent(IDomainEvent domainEvent)
     {
-        _domainEvents.Add(domainEvent);
+        _uncommittedEvents.Add(domainEvent);
     }
 
-    public void ClearDomainEvents()
+    public void ClearUncommittedEvents()
     {
-        _domainEvents.Clear();
+        _uncommittedEvents.Clear();
     }
+
+    public void ClearDomainEvents() => ClearUncommittedEvents();
 }

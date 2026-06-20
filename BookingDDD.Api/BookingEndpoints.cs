@@ -1,5 +1,7 @@
+using BookingDDD.Core.Application.Commands.ChangeOpeningHours;
 using BookingDDD.Core.Application.Commands.BookResource;
 using BookingDDD.Core.Application.Commands.CancelBooking;
+using BookingDDD.Core.Application.Commands.CreateResource;
 using BookingDDD.Core.Application.Queries.GetAvailableSlots;
 using BookingDDD.Core.Application.Queries.GetBookingsForResource;
 using BookingDDD.Core.Application.Queries.GetCalendarForDay;
@@ -9,6 +11,46 @@ namespace BookingDDD.Api;
 
 public static class BookingEndpoints
 {
+    public static async Task<IResult> CreateResourceAsync(
+        CreateResourceRequest request,
+        CreateResourceHandler handler)
+    {
+        var resourceId = request.ResourceId ?? Guid.NewGuid();
+        var command = new CreateResourceCommand(
+            new ResourceId(resourceId),
+            request.Name,
+            request.OpensAtHour,
+            request.ClosesAtHour);
+        var result = await handler.HandleAsync(command);
+
+        if (result.IsFailure)
+        {
+            return ToFailureHttpResult(result.ErrorMessage!);
+        }
+
+        var response = ResourceResponse.From(result.Value!);
+
+        return Results.Created(
+            $"/api/resources/{response.Id}",
+            response);
+    }
+
+    public static async Task<IResult> ChangeOpeningHoursAsync(
+        Guid resourceId,
+        ChangeOpeningHoursRequest request,
+        ChangeOpeningHoursHandler handler)
+    {
+        var command = new ChangeOpeningHoursCommand(
+            new ResourceId(resourceId),
+            request.OpensAtHour,
+            request.ClosesAtHour);
+        var result = await handler.HandleAsync(command);
+
+        return result.IsSuccess
+            ? Results.Ok(ResourceResponse.From(result.Value!))
+            : ToFailureHttpResult(result.ErrorMessage!);
+    }
+
     public static async Task<IResult> CreateBookingAsync(
         Guid resourceId,
         CreateBookingRequest request,
@@ -93,14 +135,41 @@ public static class BookingEndpoints
             "Booking does not exist." => Results.NotFound(error),
             "Booking does not exist on this resource." =>
                 Results.NotFound(error),
+            "Resource already exists." => Results.Conflict(error),
             "Resource is not available for this period." =>
+                Results.Conflict(error),
+            "Opening hours cannot exclude active bookings." =>
                 Results.Conflict(error),
             _ => Results.BadRequest(error)
         };
     }
 }
 
+public sealed record CreateResourceRequest(
+    Guid? ResourceId,
+    string Name,
+    int OpensAtHour,
+    int ClosesAtHour);
+
+public sealed record ChangeOpeningHoursRequest(
+    int OpensAtHour,
+    int ClosesAtHour);
+
 public sealed record CreateBookingRequest(DateTime Start, DateTime End);
+
+public sealed record ResourceResponse(
+    Guid Id,
+    string Name,
+    int OpensAtHour,
+    int ClosesAtHour)
+{
+    public static ResourceResponse From(Resource resource) =>
+        new(
+            resource.Id.Value,
+            resource.Name,
+            resource.OpeningHours.OpensAtHour,
+            resource.OpeningHours.ClosesAtHour);
+}
 
 public sealed record BookingResponse(
     Guid Id,

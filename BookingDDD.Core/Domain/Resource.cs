@@ -2,45 +2,59 @@ namespace BookingDDD.Core.Domain;
 
 public sealed class Resource : AggregateRoot
 {
-    private readonly List<Booking> _bookings;
+    private readonly List<Booking> _bookings = [];
+    private bool _exists;
 
-    private Resource(
+    private Resource()
+    {
+    }
+
+    public ResourceId Id { get; private set; }
+    public string Name { get; private set; } = "";
+    public OpeningHours OpeningHours { get; private set; } = null!;
+    public IReadOnlyCollection<Booking> Bookings => _bookings.AsReadOnly();
+    public bool Exists => _exists;
+
+    public static Result<Resource> Create(
         ResourceId id,
         string name,
-        OpeningHours openingHours,
-        IEnumerable<Booking> bookings)
+        OpeningHours openingHours)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
-            throw new ArgumentException("Resource name is required.", nameof(name));
+            return Result<Resource>.Fail("Resource name is required.");
         }
 
-        Id = id;
-        Name = name;
-        OpeningHours = openingHours;
-        _bookings = bookings.ToList();
+        var resource = new Resource();
+        resource.RecordThat(new ResourceCreated(
+            id,
+            name,
+            openingHours.OpensAtHour,
+            openingHours.ClosesAtHour));
+
+        return Result<Resource>.Success(resource);
     }
 
-    public ResourceId Id { get; }
-    public string Name { get; }
-    public OpeningHours OpeningHours { get; }
-    public IReadOnlyCollection<Booking> Bookings => _bookings.AsReadOnly();
+    public static Resource Rehydrate(IEnumerable<IDomainEvent> events)
+    {
+        var resource = new Resource();
 
-    public static Resource Create(
-        ResourceId id,
-        string name,
-        OpeningHours openingHours) =>
-        new(id, name, openingHours, []);
+        foreach (var @event in events)
+        {
+            resource.Apply(@event);
+        }
 
-    public static Resource Rehydrate(
-        ResourceId id,
-        string name,
-        OpeningHours openingHours,
-        IEnumerable<Booking> bookings) =>
-        new(id, name, openingHours, bookings);
+        resource.ClearUncommittedEvents();
+        return resource;
+    }
 
     public Result<Booking> Book(BookingPeriod period)
     {
+        if (!_exists)
+        {
+            return Result<Booking>.Fail("Resource does not exist.");
+        }
+
         if (!period.IsIn(OpeningHours))
         {
             return Result<Booking>.Fail(
@@ -54,20 +68,26 @@ public sealed class Resource : AggregateRoot
                 "Resource is not available for this period.");
         }
 
-        var booking = Booking.Create(period);
-        _bookings.Add(booking);
-
-        AddDomainEvent(new BookingCreated(
-            booking.Id,
+        var bookingId = BookingId.New();
+        RecordThat(new BookingCreated(
+            bookingId,
             Id,
             period.Start,
             period.End));
+
+        var booking = _bookings.Single(candidate =>
+            candidate.Id == bookingId);
 
         return Result<Booking>.Success(booking);
     }
 
     public Result<Booking> CancelBooking(BookingId bookingId, DateTime now)
     {
+        if (!_exists)
+        {
+            return Result<Booking>.Fail("Resource does not exist.");
+        }
+
         var booking = _bookings.SingleOrDefault(candidate =>
             candidate.Id == bookingId);
 
@@ -77,18 +97,120 @@ public sealed class Resource : AggregateRoot
                 "Booking does not exist on this resource.");
         }
 
-        var result = booking.Cancel(now);
+        var result = booking.EnsureCanBeCancelled(now);
         if (result.IsFailure)
         {
             return result;
         }
 
-        AddDomainEvent(new BookingCancelled(
+        RecordThat(new BookingCancelled(
             booking.Id,
             Id,
             booking.Period.Start,
             booking.Period.End));
 
         return result;
+    }
+
+    public Result<Resource> ChangeOpeningHours(OpeningHours openingHours)
+    {
+        if (!_exists)
+        {
+            return Result<Resource>.Fail("Resource does not exist.");
+        }
+
+        var activeBookingOutsideOpeningHours = _bookings.Any(booking =>
+            booking.IsActive && !booking.Period.IsIn(openingHours));
+
+        if (activeBookingOutsideOpeningHours)
+        {
+            return Result<Resource>.Fail(
+                "Opening hours cannot exclude active bookings.");
+        }
+
+        RecordThat(new OpeningHoursChanged(
+            Id,
+            openingHours.OpensAtHour,
+            openingHours.ClosesAtHour));
+
+        return Result<Resource>.Success(this);
+    }
+
+    private void RecordThat(IDomainEvent domainEvent)
+    {
+        Apply(domainEvent);
+        AddUncommittedEvent(domainEvent);
+    }
+
+    private void Apply(IDomainEvent domainEvent)
+    {
+        switch (domainEvent)
+        {
+            case ResourceCreated resourceCreated:
+                Apply(resourceCreated);
+                break;
+
+            case OpeningHoursChanged openingHoursChanged:
+                Apply(openingHoursChanged);
+                break;
+
+            case BookingCreated bookingCreated:
+                Apply(bookingCreated);
+                break;
+
+            case BookingCancelled bookingCancelled:
+                Apply(bookingCancelled);
+                break;
+        }
+    }
+
+    private void Apply(ResourceCreated domainEvent)
+    {
+        Id = domainEvent.ResourceId;
+        Name = domainEvent.Name;
+        OpeningHours = new OpeningHours(
+            domainEvent.OpensAtHour,
+            domainEvent.ClosesAtHour);
+        _exists = true;
+    }
+
+    private void Apply(OpeningHoursChanged domainEvent)
+    {
+        OpeningHours = new OpeningHours(
+            domainEvent.OpensAtHour,
+            domainEvent.ClosesAtHour);
+    }
+
+    private void Apply(BookingCreated domainEvent)
+    {
+        var periodResult = BookingPeriod.Create(
+            domainEvent.Start,
+            domainEvent.End);
+        if (periodResult.IsFailure)
+        {
+            throw new InvalidOperationException(
+                $"Stored booking event {domainEvent.BookingId.Value} " +
+                $"contains an invalid period: {periodResult.ErrorMessage}");
+        }
+
+        _bookings.Add(Booking.Rehydrate(
+            domainEvent.BookingId,
+            periodResult.Value!,
+            BookingStatus.Active));
+    }
+
+    private void Apply(BookingCancelled domainEvent)
+    {
+        var booking = _bookings.SingleOrDefault(candidate =>
+            candidate.Id == domainEvent.BookingId);
+
+        if (booking is null)
+        {
+            throw new InvalidOperationException(
+                $"Stored cancellation event {domainEvent.BookingId.Value} " +
+                "does not match an existing booking.");
+        }
+
+        booking.MarkCancelled();
     }
 }

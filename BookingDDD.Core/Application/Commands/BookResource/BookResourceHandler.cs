@@ -1,22 +1,20 @@
-using BookingDDD.Core.Abstractions;
+using BookingDDD.Core.Application.EventSourcing;
+using BookingDDD.Core.Application.Projections;
 using BookingDDD.Core.Domain;
 
 namespace BookingDDD.Core.Application.Commands.BookResource;
 
 public sealed class BookResourceHandler
 {
-    private readonly IResourceRepository _resourceRepository;
-    private readonly IUnitOfWork _unitOfWork;
-    private readonly IDomainEventDispatcher _eventDispatcher;
+    private readonly IEventStore _eventStore;
+    private readonly IProjection _projection;
 
     public BookResourceHandler(
-        IResourceRepository resourceRepository,
-        IUnitOfWork unitOfWork,
-        IDomainEventDispatcher eventDispatcher)
+        IEventStore eventStore,
+        IProjection projection)
     {
-        _resourceRepository = resourceRepository;
-        _unitOfWork = unitOfWork;
-        _eventDispatcher = eventDispatcher;
+        _eventStore = eventStore;
+        _projection = projection;
     }
 
     public async Task<Result<Booking>> HandleAsync(
@@ -30,10 +28,9 @@ public sealed class BookResourceHandler
             return Result<Booking>.Fail(periodResult.ErrorMessage!);
         }
 
-        var resource =
-            await _resourceRepository.GetByIdAsync(command.ResourceId);
-
-        if (resource is null)
+        var stream = await _eventStore.LoadAsync(command.ResourceId.Value);
+        var resource = Resource.Rehydrate(stream.Events);
+        if (!resource.Exists)
         {
             return Result<Booking>.Fail("Resource does not exist.");
         }
@@ -44,25 +41,22 @@ public sealed class BookResourceHandler
             return result;
         }
 
-        await SaveCommitAndPublishAsync(resource);
+        await AppendAndProjectAsync(resource, stream.Version);
         return result;
     }
 
-    private async Task SaveCommitAndPublishAsync(Resource resource)
+    private async Task AppendAndProjectAsync(
+        Resource resource,
+        int expectedVersion)
     {
-        try
-        {
-            await _resourceRepository.SaveAsync(resource);
-            await _unitOfWork.CommitAsync();
-        }
-        catch
-        {
-            await _unitOfWork.RollbackAsync();
-            throw;
-        }
+        var events = resource.UncommittedEvents.ToArray();
 
-        var events = resource.DomainEvents.ToArray();
-        await _eventDispatcher.PublishAsync(events);
-        resource.ClearDomainEvents();
+        await _eventStore.AppendAsync(
+            resource.Id.Value,
+            "Resource",
+            expectedVersion,
+            events);
+        await _projection.ApplyAsync(events);
+        resource.ClearUncommittedEvents();
     }
 }

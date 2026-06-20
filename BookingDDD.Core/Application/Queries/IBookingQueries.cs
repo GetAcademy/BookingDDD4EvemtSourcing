@@ -15,4 +15,6 @@ public interface IBookingQueries
 
     Task<IReadOnlyCollection<AvailableSlotDto>>
         GetAvailableSlotsAsync(ResourceId resourceId, DateOnly date);
+
+    Task<ResourceId?> FindResourceIdForBookingAsync(BookingId bookingId);
 }

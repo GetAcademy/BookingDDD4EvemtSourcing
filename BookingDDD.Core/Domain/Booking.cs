@@ -26,7 +26,7 @@ public sealed class Booking
         BookingStatus status) =>
         new(id, period, status);
 
-    internal Result<Booking> Cancel(DateTime now)
+    internal Result<Booking> EnsureCanBeCancelled(DateTime now)
     {
         if (!IsActive)
         {
@@ -39,9 +39,10 @@ public sealed class Booking
                 "Cannot cancel booking after it has started.");
         }
 
-        Status = BookingStatus.Cancelled;
         return Result<Booking>.Success(this);
     }
+
+    internal void MarkCancelled() => Status = BookingStatus.Cancelled;
 
     internal bool Overlaps(BookingPeriod period) =>
         Period.Overlaps(period);

@@ -3,12 +3,17 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>BookingDDD CQRS API example</title>
+    <title>BookingDDD CQRS with Event Sourcing API example</title>
 </head>
 <body>
-    <h1>BookingDDD CQRS API example</h1>
+    <h1>BookingDDD CQRS with Event Sourcing API example</h1>
     <p>Open the browser console and use <code>bookingApi</code>.</p>
     <pre>
+await bookingApi.createResource(
+    "Event sourced room",
+    8,
+    16);
+
 const booking = await bookingApi.book(
     "2026-06-15T10:00:00",
     "2026-06-15T11:00:00");
@@ -25,6 +30,24 @@ await bookingApi.availableSlots("2026-06-15");
         const resourceId = "00000000-0000-0000-0000-000000000000";
 
         window.bookingApi = {
+            async createResource(name, opensAtHour, closesAtHour) {
+                const response = await axios.post(
+                    "/api/resources",
+                    { name, opensAtHour, closesAtHour });
+
+                console.log("Resource created:", response.data);
+                return response.data;
+            },
+
+            async changeOpeningHours(opensAtHour, closesAtHour) {
+                const response = await axios.post(
+                    `/api/resources/${resourceId}/opening-hours`,
+                    { opensAtHour, closesAtHour });
+
+                console.log("Opening hours changed:", response.data);
+                return response.data;
+            },
+
             async book(start, end) {
                 const response = await axios.post(
                     `/api/resources/${resourceId}/bookings`,

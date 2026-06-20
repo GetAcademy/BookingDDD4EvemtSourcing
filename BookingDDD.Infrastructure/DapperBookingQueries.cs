@@ -159,6 +159,28 @@ public sealed class DapperBookingQueries : IBookingQueries
         return slots;
     }
 
+    public async Task<ResourceId?> FindResourceIdForBookingAsync(
+        BookingId bookingId)
+    {
+        const string sql = """
+            SELECT ResourceId
+            FROM dbo.Bookings
+            WHERE Id = @BookingId;
+            """;
+
+        await using var connection =
+            new SqlConnection(_options.ConnectionString);
+        await connection.OpenAsync();
+
+        var resourceId = await connection.QuerySingleOrDefaultAsync<Guid?>(
+            sql,
+            new { BookingId = bookingId.Value });
+
+        return resourceId is null
+            ? null
+            : new ResourceId(resourceId.Value);
+    }
+
     private static string ToStatusName(byte status) =>
         Enum.IsDefined(typeof(BookingStatus), (int)status)
             ? ((BookingStatus)status).ToString()
